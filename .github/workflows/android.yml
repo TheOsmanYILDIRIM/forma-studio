@@ -23,20 +23,25 @@ jobs:
         env:
           KEY_B64: ${{ secrets.FORMA_KEYSTORE_B64 }}
           KEY_PASSWORD: ${{ secrets.FORMA_KEY_PASSWORD }}
+          CERT_SHA: ${{ vars.FORMA_CERT_SHA256 }}
         run: |
-          if [[ -n "$KEY_B64" && -n "$KEY_PASSWORD" ]]; then
+          if [[ -n "$KEY_B64" && -n "$KEY_PASSWORD" && "$CERT_SHA" =~ ^[0-9a-f]{64}$ ]]; then
             umask 077
             printf '%s' "$KEY_B64" | base64 -d > "$RUNNER_TEMP/forma.p12"
             echo "FORMA_KEYSTORE=$RUNNER_TEMP/forma.p12" >> "$GITHUB_ENV"
             echo "FORMA_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
-          elif [[ -n "$KEY_B64" || -n "$KEY_PASSWORD" ]]; then
+            echo "FORMA_CERT_SHA256=$CERT_SHA" >> "$GITHUB_ENV"
+          elif [[ -n "$KEY_B64" || -n "$KEY_PASSWORD" || -n "$CERT_SHA" ]]; then
             echo "::error::Incomplete signing configuration"; exit 1
           fi
       - run: gradle --no-daemon testDebugUnitTest lintRelease assembleRelease
       - name: Verify release APK
         run: |
           if [[ -n "${FORMA_KEYSTORE:-}" ]]; then
-            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+            cert_output="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk)"
+            printf '%s\n' "$cert_output"
+            actual="$(printf '%s\n' "$cert_output" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')"
+            [[ "$actual" == "$FORMA_CERT_SHA256" ]] || { echo "::error::Signing certificate mismatch"; exit 1; }
           else
             echo "::warning::Unsigned release; configure permanent signing secrets before installation"
           fi

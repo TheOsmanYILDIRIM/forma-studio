@@ -19,36 +19,49 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Restore stable signing identity if configured
+      - name: Prepare persistent or temporary signing identity
         env:
           KEY_B64: ${{ secrets.FORMA_KEYSTORE_B64 }}
           KEY_PASSWORD: ${{ secrets.FORMA_KEY_PASSWORD }}
           CERT_SHA: ${{ vars.FORMA_CERT_SHA256 }}
         run: |
+          set -euo pipefail
+          umask 077
           if [[ -n "$KEY_B64" && -n "$KEY_PASSWORD" && "$CERT_SHA" =~ ^[0-9a-f]{64}$ ]]; then
-            umask 077
             printf '%s' "$KEY_B64" | base64 -d > "$RUNNER_TEMP/forma.p12"
-            echo "FORMA_KEYSTORE=$RUNNER_TEMP/forma.p12" >> "$GITHUB_ENV"
-            echo "FORMA_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
-            echo "FORMA_CERT_SHA256=$CERT_SHA" >> "$GITHUB_ENV"
           elif [[ -n "$KEY_B64" || -n "$KEY_PASSWORD" || -n "$CERT_SHA" ]]; then
             echo "::error::Incomplete signing configuration"; exit 1
+          else
+            KEY_PASSWORD="$(openssl rand -hex 24)"
+            echo "::add-mask::$KEY_PASSWORD"
+            keytool -genkeypair -storetype PKCS12 -keystore "$RUNNER_TEMP/forma.p12" -storepass "$KEY_PASSWORD" -keypass "$KEY_PASSWORD" -alias forma -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Forma Studio Temporary Build" -noprompt
+            CERT_SHA="$(keytool -exportcert -keystore "$RUNNER_TEMP/forma.p12" -storepass "$KEY_PASSWORD" -alias forma | openssl dgst -sha256 -r | cut -d' ' -f1)"
+            [[ "$CERT_SHA" =~ ^[0-9a-f]{64}$ ]]
+            echo "::warning::Temporary signing identity. Future builds may require uninstalling this version."
           fi
+          echo "FORMA_KEYSTORE=$RUNNER_TEMP/forma.p12" >> "$GITHUB_ENV"
+          echo "FORMA_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+          echo "FORMA_CERT_SHA256=$CERT_SHA" >> "$GITHUB_ENV"
       - run: gradle --no-daemon testDebugUnitTest lintRelease assembleRelease
       - name: Verify release APK
         run: |
-          if [[ -n "${FORMA_KEYSTORE:-}" ]]; then
-            cert_output="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk)"
-            printf '%s\n' "$cert_output"
-            actual="$(printf '%s\n' "$cert_output" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')"
-            [[ "$actual" == "$FORMA_CERT_SHA256" ]] || { echo "::error::Signing certificate mismatch"; exit 1; }
-          else
-            echo "::warning::Unsigned release; configure permanent signing secrets before installation"
-          fi
+          set -euo pipefail
+          [[ -n "${FORMA_KEYSTORE:-}" ]]
+          cert_output="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk)"
+          printf '%s\n' "$cert_output"
+          actual="$(printf '%s\n' "$cert_output" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}')"
+          [[ "$actual" == "$FORMA_CERT_SHA256" ]] || { echo "::error::Signing certificate mismatch"; exit 1; }
+          cp app/build/outputs/apk/release/app-release.apk "Forma-Studio-v0.1.${{ github.run_number }}.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: forma-release-${{ github.run_number }}
-          path: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/mapping/release/mapping.txt
+          name: Forma-Studio-installable-${{ github.run_number }}
+          path: Forma-Studio-v0.1.${{ github.run_number }}.apk
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forma-r8-mapping-${{ github.run_number }}
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
+      - name: Remove temporary signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/forma.p12"

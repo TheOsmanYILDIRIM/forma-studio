@@ -1,0 +1,8 @@
+*.jks
+*.keystore
+*.p12
+*.b64
+local.properties
+.gradle/
+**/build/
+.idea/

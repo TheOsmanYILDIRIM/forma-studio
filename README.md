@@ -3,7 +3,7 @@
 Native Android reference camera for anatomically faithful AI portraits. All vision processing is on-device; no Internet permission. Initial implementation uses bundled ML Kit face and pose models with CameraX and Compose.
 
 ## First version
-- Front camera, image picker reference, mirror toggle, head yaw/pitch/roll and shoulder orientation estimates.
+- Front camera, image picker reference, mirror toggle, head yaw/pitch/roll and shoulder orientation estimates. Dynamic live/target axes and optional approximate composition matching after 3:4 reference cropping.
 - Presets for front and three-quarter identity captures; full profile tracking is experimental and does not auto-capture without reliable face detection.
 - Turkish spoken corrections, face exposure and edge-detail heuristics, 1.5-second stable auto shutter, unfiltered JPEG saved to Pictures/Forma Studio.
 - R8 optimized release; no beauty filter or synthetic lighting.

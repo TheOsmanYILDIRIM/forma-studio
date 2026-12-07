@@ -35,6 +35,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,6 +62,7 @@ class MainActivity : ComponentActivity() {
     private var target by mutableStateOf(PoseTarget(0f))
     private var referenceTarget: PoseTarget?=null
     private var mirrored by mutableStateOf(false)
+    private var matchFraming by mutableStateOf(true)
     private var mode by mutableStateOf("ÖN")
     private var guide by mutableStateOf(Guide("Kamera hazırlanıyor."))
     private var status by mutableStateOf("")
@@ -144,13 +146,22 @@ class MainActivity : ComponentActivity() {
                     if(id!=refId || isDestroyed) return@execute
                     loading=false
                     if(s==null){status="Referansta tek ve görünür bir yüz gerekli.";return@execute}
-                    reference=b;referenceTarget=s.target.copy(centerX=null,centerY=null,size=null)
-                    mirrored=false;target=referenceTarget!!;mode="REFERANS"
+                    reference=b;referenceTarget=s.target.cropToPortrait(b.width,b.height)
+                    mirrored=false;matchFraming=true;applyReference();mode="REFERANS"
                     status="Referans hazır • Yüz açısı ve varsa omuzlar"
                     gate.reset()
                 }
             }catch(e:Exception){main.execute {if(id==refId && !isDestroyed){loading=false;status="Referans açılamadı."}}}
         }
+    }
+    private fun applyReference(){
+        val p=referenceTarget ?: return
+        val oriented=if(mirrored) p.mirrored() else p
+        val validFrame=oriented.centerX?.let{it in 0.1f..0.9f}==true &&
+            oriented.centerY?.let{it in 0.1f..0.9f}==true && oriented.size?.let{it in 0.16f..0.78f}==true
+        target=if(matchFraming && validFrame) oriented else oriented.copy(centerX=null,centerY=null,size=null)
+        if(matchFraming && !validFrame) status="Referans kadrajı bu kameraya uygun değil; yalnız poz eşleştiriliyor."
+        armed=false;gate.reset()
     }
     private fun preset(name:String,yaw:Float){
         refId++;loading=false;mode=name;reference=null;referenceTarget=null;mirrored=false
@@ -205,18 +216,30 @@ class MainActivity : ComponentActivity() {
                 if(permission){
                     AndroidView(factory={ctx->PreviewView(ctx).apply{scaleType=PreviewView.ScaleType.FIT_CENTER;implementationMode=PreviewView.ImplementationMode.COMPATIBLE;preview=this;post{startCamera()}}},modifier=Modifier.fillMaxSize())
                     if(overlay) Canvas(Modifier.fillMaxSize()){
-                        val tint=if(guide.ready)good else Color.White.copy(alpha=.45f)
-                        val h=size.height*.28f
-                        val w=min(size.width*.32f,h)
-                        val c=Offset(size.width*.5f,size.height*.46f)
-                        drawOval(tint,Offset(c.x-w/2,c.y-h/2),androidx.compose.ui.geometry.Size(w,h),style=Stroke(1.dp.toPx()))
-                        val a=-target.roll*PI.toFloat()/180
-                        val d=Offset(cos(a)*w*.6f,sin(a)*w*.6f)
-                        drawLine(tint,c-d,c+d,1.dp.toPx())
+                        // Front preview is mirrored, analysis frames are not.
+                        val pw=min(size.width,size.height*.75f)
+                        val ph=pw/.75f
+                        val origin=Offset((size.width-pw)/2,(size.height-ph)/2)
+                        fun axis(p:PoseTarget,tint:Color,ghost:Boolean){
+                            val cx=p.centerX ?: .5f
+                            val cy=p.centerY ?: .45f
+                            val c=origin+Offset((1-cx)*pw,cy*ph)
+                            val w=(p.size ?: .42f)*pw
+                            val a=p.roll*PI.toFloat()/180
+                            val d=Offset(cos(a)*w*.57f,sin(a)*w*.57f)
+                            val u=Offset(-sin(a)*w*.44f,cos(a)*w*.44f)
+                            val nose=Offset(-sin(p.yaw*PI.toFloat()/180)*w*.34f,0f)
+                            drawLine(tint,c-d,c+d,if(ghost)1.dp.toPx() else 2.dp.toPx())
+                            drawLine(tint,c-u+nose,c+u+nose,1.dp.toPx())
+                            if(ghost) drawCircle(tint,w*.63f,c,style=Stroke(1.dp.toPx()))
+                            else drawCircle(tint,3.dp.toPx(),c)
+                        }
+                        axis(target,Color.White.copy(alpha=.48f),true)
+                        sample?.target?.let { axis(it,if(guide.ready)good else amber,false) }
                     }
                 }else Button(onClick={askPermission()}){Text("Kameraya izin ver")}
                 reference?.let { b ->
-                    Image(b.asImageBitmap(),contentDescription="Hedef poz",modifier=Modifier.align(Alignment.TopEnd).padding(10.dp).width(78.dp).height(108.dp).border(1.dp,good,RoundedCornerShape(6.dp)))
+                    Image(b.asImageBitmap(),contentDescription="Hedef poz",modifier=Modifier.align(Alignment.TopEnd).padding(10.dp).width(78.dp).height(108.dp).graphicsLayer{scaleX=if(mirrored)-1f else 1f}.border(1.dp,good,RoundedCornerShape(6.dp)))
                 }
                 Text(if(armed)"● AUTO" else "FRONT • NATURAL",color=if(armed)good else Color.White,modifier=Modifier.align(Alignment.TopStart).padding(12.dp).background(Color(0xAA101216),RoundedCornerShape(8.dp)).padding(8.dp),fontSize=11.sp)
             }
@@ -227,8 +250,8 @@ class MainActivity : ComponentActivity() {
                 TextButton(onClick={picker.launch("image/*")},enabled=!shooting){Text("REFERANS",fontSize=11.sp)}
             }
             if(reference!=null) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                TextButton(onClick={mirrored=!mirrored;target=if(mirrored) referenceTarget!!.mirrored() else referenceTarget!!;armed=false;gate.reset()}){Text(if(mirrored)"Ayna: açık" else "Ayna: kapalı")}
-                TextButton(onClick={overlay=!overlay}){Text(if(overlay)"Rehberi gizle" else "Rehberi göster")}
+                TextButton(onClick={mirrored=!mirrored;applyReference()}){Text(if(mirrored)"Ayna: açık" else "Ayna: kapalı")}
+                TextButton(onClick={matchFraming=!matchFraming;applyReference()}){Text(if(matchFraming)"Kadraj: açık" else "Kadraj: kapalı")}
             }
             val s=sample
             Surface(color=Color(0xFF171A1D),shape=RoundedCornerShape(16.dp)){

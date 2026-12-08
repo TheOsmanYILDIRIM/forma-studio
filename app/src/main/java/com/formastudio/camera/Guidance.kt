@@ -2,7 +2,6 @@ package com.formastudio.camera
 
 import kotlin.math.abs
 import kotlin.math.min
-import kotlin.math.roundToInt
 import kotlin.math.atan
 
 data class PoseTarget(val yaw: Float, val pitch: Float = 0f, val roll: Float = 0f,
@@ -29,14 +28,24 @@ data class Sample(val target: PoseTarget, val mean: Float, val dark: Float, val 
     val contrast: Float, val sharp: Float, val eyesOpen: Boolean?, val valid: Boolean = true)
 data class Guide(val text: String, val ready: Boolean = false)
 object Guidance {
-    private fun degrees(delta: Float): Int = abs(delta).roundToInt().coerceAtLeast(1)
-    private fun pct(value: Float): Int = ((abs(value)*100f/5f).roundToInt()*5).coerceAtLeast(5)
+    // Numeric errors remain internal; natural instructions get finer near the target.
+    private fun angularAmount(delta: Float): String = when {
+        abs(delta) <= 8f -> "çok azıcık"
+        abs(delta) <= 16f -> "hafifçe"
+        abs(delta) <= 30f -> "biraz daha"
+        else -> "daha fazla"
+    }
+    private fun spatialAmount(delta: Float): String = when {
+        abs(delta) <= .16f -> "çok azıcık"
+        abs(delta) <= .25f -> "hafifçe"
+        abs(delta) <= .45f -> "biraz daha"
+        else -> "daha fazla"
+    }
     // Relative distance from projected face scale; no uncalibrated centimeters.
     private fun distance(current:Float,desired:Float):Guide {
         val fraction=current/desired-1f
-        val amount=pct(fraction)
-        val direction=if(fraction<0f) "kameraya yaklaş" else "kameradan uzaklaş"
-        return Guide("Şu anki mesafenin yaklaşık yüzde ${amount} kadar ${direction}.")
+        val amount=spatialAmount(fraction)
+        return Guide(if(fraction<0f) "Kameraya $amount yaklaş." else "Kameradan $amount uzaklaş.")
     }
     fun evaluate(goal: PoseTarget, sample: Sample?): Guide {
         if (sample == null || !sample.valid) return Guide("Yüzünü kameraya göster. Başını öne çevir.")
@@ -48,33 +57,33 @@ object Guidance {
         val yaw = goal.yaw-p.yaw
         val pitch = goal.pitch-p.pitch
         val roll = goal.roll-p.roll
-        if (abs(yaw) > 4f) return Guide("Başını kendi ${if(yaw>0) "soluna" else "sağına"} yaklaşık ${degrees(yaw)} derece daha çevir.")
-        if (abs(pitch) > 4f) return Guide("Çeneni yaklaşık ${degrees(pitch)} derece ${if(pitch>0) "kaldır" else "indir"}.")
-        if (abs(roll) > 3f) return Guide("Başını ${if(roll>0) "sağ" else "sol"} omzuna doğru yaklaşık ${degrees(roll)} derece eğ.")
+        if (abs(yaw) > 4f) return Guide("Başını kendi ${if(yaw>0) "soluna" else "sağına"} ${angularAmount(yaw)} çevir.")
+        if (abs(pitch) > 4f) return Guide("Çeneni ${angularAmount(pitch)} ${if(pitch>0) "kaldır" else "indir"}.")
+        if (abs(roll) > 3f) return Guide("Başını ${if(roll>0) "sağ" else "sol"} omzuna doğru ${angularAmount(roll)} eğ.")
         if (abs(p.yaw) > 65f) return Guide("Tam profil ölçümü deneysel; otomatik çekim için daha öne dön.")
         if (goal.depth != null) {
             val d = p.depth ?: return Guide("İki omzunu da kadraja al.")
             if(!d.isFinite()) return Guide("Omuz ölçümü güvenilir değil.")
             if (abs(goal.depth-d)>.20f) {
-                val approx=degrees((atan(goal.depth)-atan(d))*180f/kotlin.math.PI.toFloat())
-                return Guide("${if(goal.depth>d) "Sol" else "Sağ"} omzunu geriye al. Gövdeni yaklaşık ${approx} derece döndür.")
+                val approx=(atan(goal.depth)-atan(d))*180f/kotlin.math.PI.toFloat()
+                return Guide("${if(goal.depth>d) "Sol" else "Sağ"} omzunu ${angularAmount(approx)} geriye al.")
             }
         }
         if (goal.shoulder != null) {
             val s = p.shoulder ?: return Guide("İki omzunu da kadraja al.")
             if(!s.isFinite()) return Guide("Omuz ölçümü güvenilir değil.")
             val delta=(goal.shoulder-s+540f)%360f-180f
-            if (abs(delta)>8f) return Guide("${if(delta>0) "Sol" else "Sağ"} omzunu yaklaşık ${degrees(delta)} derece indir.")
+            if (abs(delta)>8f) return Guide("${if(delta>0) "Sol" else "Sağ"} omzunu ${angularAmount(delta)} indir.")
         }
         val desired=goal.size ?: .42f
         if(desired.isFinite() && desired in 0.16f..0.78f && abs(size-desired) > (if(goal.size!=null) .06f else .10f)) return distance(size,desired)
         if(goal.centerX!=null && p.centerX!=null && abs(goal.centerX-p.centerX)>.07f) {
             val dx=goal.centerX-p.centerX
-            return Guide("Kendi ${if(dx>0) "soluna" else "sağına"} kadraj genişliğinin yaklaşık yüzde ${pct(dx)} kadar kay.")
+            return Guide("Kendi ${if(dx>0) "soluna" else "sağına"} ${spatialAmount(dx)} kay.")
         }
         if(goal.centerY!=null && p.centerY!=null && abs(goal.centerY-p.centerY)>.08f) {
             val dy=goal.centerY-p.centerY
-            return Guide("Kadraj yüksekliğinin yaklaşık yüzde ${pct(dy)} kadar ${if(dy>0) "aşağı in" else "yüksel"}.")
+            return Guide("${if(dy>0) "Aşağıya" else "Yukarıya"} doğru ${spatialAmount(dy)} hareket et.")
         }
         if (sample.dark > .26f || sample.mean < 55f) return Guide("Yüzüne daha fazla yumuşak ışık ver.")
         if (sample.clipped > .035f) return Guide("Yüzündeki parlak ışığı azalt.")

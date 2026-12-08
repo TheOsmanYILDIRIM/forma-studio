@@ -21,19 +21,30 @@ class GuidanceTest {
         assertEquals(-25f,reverse.yaw,.001f)
         assertEquals(original,reverse.forPreview(true))
     }
-    @Test fun quantifiedDirections(){
-        assertTrue(Guidance.evaluate(p.copy(yaw=23f),good).text.contains("23 derece"))
-        assertTrue(Guidance.evaluate(p.copy(pitch=-12f),good).text.contains("12 derece indir"))
+    @Test fun naturalDirectionsAndAmount(){
+        fun yaw(value:Float)=Guidance.evaluate(p.copy(yaw=value),good).text
+        assertTrue(yaw(6f).contains("çok azıcık"))
+        assertTrue(yaw(12f).contains("hafifçe"))
+        assertTrue(yaw(23f).contains("biraz daha"))
+        assertTrue(yaw(40f).contains("daha fazla"))
+        assertTrue(yaw(-12f).contains("sağına"))
+        assertTrue(Guidance.evaluate(p.copy(pitch=-12f),good).text.contains("hafifçe indir"))
         assertTrue(Guidance.evaluate(p.copy(roll=9f),good).text.contains("sağ omzuna"))
         assertTrue(Guidance.evaluate(p.copy(roll=-9f),good).text.contains("sol omzuna"))
         val close=Guidance.evaluate(p.copy(size=.5f),good.copy(target=p.copy(size=.4f)))
-        assertTrue(close.text.contains("yüzde 20"))
-        assertTrue(close.text.contains("kameraya yaklaş"))
+        assertEquals("Kameraya hafifçe yaklaş.",close.text)
         val far=Guidance.evaluate(p.copy(size=.4f),good.copy(target=p.copy(size=.5f)))
-        assertTrue(far.text.contains("yüzde 25"))
-        assertTrue(far.text.contains("kameradan uzaklaş"))
+        assertEquals("Kameradan hafifçe uzaklaş.",far.text)
         assertFalse(close.ready); assertFalse(far.ready)
-        assertTrue(Guidance.evaluate(p.copy(centerX=.7f),good.copy(target=p.copy(centerX=.5f))).text.contains("yüzde 20"))
+        val small=Guidance.evaluate(p.copy(size=.5f),good.copy(target=p.copy(size=.43f)))
+        assertEquals("Kameraya çok azıcık yaklaş.",small.text)
+        val frame=Guidance.evaluate(p.copy(centerX=.7f),good.copy(target=p.copy(centerX=.5f)))
+        assertTrue(frame.text.contains("soluna hafifçe kay"))
+        val shoulder=Guidance.evaluate(p.copy(shoulder=12f),good.copy(target=p.copy(shoulder=0f)))
+        assertTrue(shoulder.text.contains("Sol omzunu hafifçe indir"))
+        val messages=listOf(yaw(6f),yaw(12f),yaw(23f),yaw(40f),close.text,far.text,frame.text,shoulder.text)
+        assertTrue(messages.none { it.contains("derece") || it.contains("yüzde") || it.any(Char::isDigit) })
+        assertTrue(Guidance.evaluate(p.copy(yaw=3f),good).ready)
     }
     @Test fun continuity(){val g=StableGate();assertFalse(g.update(true,0));assertFalse(g.update(true,500));assertFalse(g.update(true,1000));assertTrue(g.update(true,1500));assertFalse(g.update(false,1600));assertFalse(g.update(true,2000));assertFalse(g.update(true,4000))}
 }

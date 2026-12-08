@@ -5,7 +5,7 @@ Native Android reference camera for anatomically faithful AI portraits. All visi
 ## First version
 - Front camera, image picker reference, mirror toggle, head yaw/pitch/roll and shoulder orientation estimates. Dynamic live/target axes and optional approximate composition matching after 3:4 reference cropping.
 - Presets for front and three-quarter identity captures; full profile tracking is experimental and does not auto-capture without reliable face detection.
-- Turkish spoken corrections with estimated remaining degrees, relative distance and framing percentages; live voice independent of AUTO; repeated unresolved instructions. Default unmirrored camera preview matches unmirrored saved photo; camera mirror is display-only, intentional reverse pose is separate. The reference thumbnail and geometry use the same preview transform.
+- Natural Turkish spoken corrections (very slightly, gently, a little more, further) based on internally measured remaining angles, relative distance and framing error; numeric angles are shown only in the diagnostics; live voice independent of AUTO; repeated unresolved instructions. Default unmirrored camera preview matches unmirrored saved photo; camera mirror is display-only, intentional reverse pose is separate. The reference thumbnail and geometry use the same preview transform.
 - face exposure and edge-detail heuristics, 1.5-second stable auto shutter, unfiltered JPEG saved to Pictures/Forma Studio.
 - R8 optimized release; no beauty filter or synthetic lighting.
 

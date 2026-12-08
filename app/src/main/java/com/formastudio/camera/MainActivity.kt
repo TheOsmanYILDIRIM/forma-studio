@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.*
@@ -57,11 +58,13 @@ class MainActivity : ComponentActivity() {
     private var voiceReady=false
     private var lastSpoken=""
     private var lastSpeech=0L
+    private var lastReady=false
     private var sample by mutableStateOf<Sample?>(null)
     private var reference by mutableStateOf<Bitmap?>(null)
     private var target by mutableStateOf(PoseTarget(0f))
     private var referenceTarget: PoseTarget?=null
-    private var mirrored by mutableStateOf(false)
+    private var reversePose by mutableStateOf(false)
+    private var cameraMirror by mutableStateOf(false)
     private var matchFraming by mutableStateOf(true)
     private var mode by mutableStateOf("ÖN")
     private var guide by mutableStateOf(Guide("Kamera hazırlanıyor."))
@@ -133,7 +136,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun loadReference(uri:Uri){
         val id=++refId
-        armed=false; gate.reset(); loading=true;status="Referans analiz ediliyor…"
+        armed=false; gate.reset(); resetSpeech(); loading=true;status="Referans analiz ediliyor…"
         refWorker.execute {
             try {
                 val b=ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver,uri)){decoder,info,_->
@@ -147,8 +150,9 @@ class MainActivity : ComponentActivity() {
                     loading=false
                     if(s==null){status="Referansta tek ve görünür bir yüz gerekli.";return@execute}
                     reference=b;referenceTarget=s.target.cropToPortrait(b.width,b.height)
-                    mirrored=false;matchFraming=true;applyReference();mode="REFERANS"
+                    reversePose=false;matchFraming=true;mode="REFERANS"
                     status="Referans hazır • Yüz açısı ve varsa omuzlar"
+                    applyReference()
                     gate.reset()
                 }
             }catch(e:Exception){main.execute {if(id==refId && !isDestroyed){loading=false;status="Referans açılamadı."}}}
@@ -156,29 +160,37 @@ class MainActivity : ComponentActivity() {
     }
     private fun applyReference(){
         val p=referenceTarget ?: return
-        val oriented=if(mirrored) p.mirrored() else p
+        val oriented=p.referenceGoal(reversePose)
         val validFrame=oriented.centerX?.let{it in 0.1f..0.9f}==true &&
             oriented.centerY?.let{it in 0.1f..0.9f}==true && oriented.size?.let{it in 0.16f..0.78f}==true
         target=if(matchFraming && validFrame) oriented else oriented.copy(centerX=null,centerY=null,size=null)
         if(matchFraming && !validFrame) status="Referans kadrajı bu kameraya uygun değil; yalnız poz eşleştiriliyor."
-        armed=false;gate.reset()
+        armed=false;gate.reset();resetSpeech()
+        guide=Guidance.evaluate(target,sample)
     }
     private fun preset(name:String,yaw:Float){
-        refId++;loading=false;mode=name;reference=null;referenceTarget=null;mirrored=false
-        target=PoseTarget(yaw);armed=false;gate.reset();status=""
+        refId++;loading=false;mode=name;reference=null;referenceTarget=null;reversePose=false
+        target=PoseTarget(yaw);armed=false;gate.reset();resetSpeech();guide=Guidance.evaluate(target,sample);status=""
     }
     private fun accept(s:Sample?){
         sample=s
         guide=Guidance.evaluate(target,s)
-        if(armed && !shooting && !loading){
-            if(voice && voiceReady && guide.text!=lastSpoken && SystemClock.elapsedRealtime()-lastSpeech>1900){
+        if(!shooting && !loading && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)){
+            val now=SystemClock.elapsedRealtime()
+            val elapsed=now-lastSpeech
+            if(voice && voiceReady && tts?.isSpeaking!=true &&
+                ((guide.text!=lastSpoken && elapsed>=1400L) || (!guide.ready && elapsed>=6500L) || (guide.ready && !lastReady))){
                 speak(guide.text)
             }
+            lastReady=guide.ready
+        }
+        if(armed && !shooting && !loading && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)){
             if(gate.update(guide.ready,SystemClock.elapsedRealtime())){
                 armed=false;gate.reset();takePhoto()
             }
         }else gate.reset()
     }
+    private fun resetSpeech(){tts?.stop();lastSpoken="";lastSpeech=0L;lastReady=false}
     private fun speak(text:String){
         if(!voice || !voiceReady)return
         tts?.speak(text,TextToSpeech.QUEUE_FLUSH,null,"forma")
@@ -194,7 +206,8 @@ class MainActivity : ComponentActivity() {
             put(MediaStore.Images.Media.MIME_TYPE,"image/jpeg")
             if(Build.VERSION.SDK_INT>=29) put(MediaStore.Images.Media.RELATIVE_PATH,Environment.DIRECTORY_PICTURES+"/Forma Studio")
         }
-        val options=ImageCapture.OutputFileOptions.Builder(contentResolver,MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values).build()
+        val metadata=ImageCapture.Metadata().apply{isReversedHorizontal=false}
+        val options=ImageCapture.OutputFileOptions.Builder(contentResolver,MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values).setMetadata(metadata).build()
         c.takePicture(options,main,object:ImageCapture.OnImageSavedCallback{
             override fun onImageSaved(result:ImageCapture.OutputFileResults){shooting=false;status="Fotoğraf galeriye kaydedildi.";speak("Fotoğraf çekildi.")}
             override fun onError(exception:ImageCaptureException){shooting=false;status="Çekim başarısız: "+exception.message}
@@ -210,27 +223,30 @@ class MainActivity : ComponentActivity() {
                     Text("F O R M A",fontSize=24.sp,fontWeight=FontWeight.Light,letterSpacing=3.sp)
                     Text("IDENTITY STUDIO",color=muted,fontSize=10.sp,letterSpacing=2.sp)
                 }
-                TextButton(onClick={voice=!voice;if(!voice)tts?.stop()}){Text(if(voice)"SES AÇIK" else "SES KAPALI",fontSize=11.sp)}
+                TextButton(onClick={voice=!voice;resetSpeech()}){Text(if(voice)"SES AÇIK" else "SES KAPALI",fontSize=11.sp)}
             }
             Box(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF17191C),RoundedCornerShape(20.dp)),contentAlignment=Alignment.Center){
                 if(permission){
-                    AndroidView(factory={ctx->PreviewView(ctx).apply{scaleType=PreviewView.ScaleType.FIT_CENTER;implementationMode=PreviewView.ImplementationMode.COMPATIBLE;preview=this;post{startCamera()}}},modifier=Modifier.fillMaxSize())
+                    AndroidView(factory={ctx->PreviewView(ctx).apply{scaleType=PreviewView.ScaleType.FIT_CENTER;implementationMode=PreviewView.ImplementationMode.COMPATIBLE;preview=this;post{startCamera()}}},update={it.scaleX=if(cameraMirror)1f else -1f},modifier=Modifier.fillMaxSize())
                     if(overlay) Canvas(Modifier.fillMaxSize()){
-                        // Front preview is mirrored, analysis frames are not.
+                        // CameraX front preview is mirrored; view scale and projected axes share cameraMirror.
                         val pw=min(size.width,size.height*.75f)
                         val ph=pw/.75f
                         val origin=Offset((size.width-pw)/2,(size.height-ph)/2)
-                        fun axis(p:PoseTarget,tint:Color,ghost:Boolean){
+                        fun axis(raw:PoseTarget,tint:Color,ghost:Boolean){
+                            val p=raw.forPreview(cameraMirror)
                             val cx=p.centerX ?: .5f
                             val cy=p.centerY ?: .45f
-                            val c=origin+Offset((1-cx)*pw,cy*ph)
+                            val c=origin+Offset(cx*pw,cy*ph)
                             val w=(p.size ?: .42f)*pw
-                            val a=p.roll*PI.toFloat()/180
+                            val a=-p.roll*PI.toFloat()/180
                             val d=Offset(cos(a)*w*.57f,sin(a)*w*.57f)
                             val u=Offset(-sin(a)*w*.44f,cos(a)*w*.44f)
-                            val nose=Offset(-sin(p.yaw*PI.toFloat()/180)*w*.34f,0f)
+                            val nose=Offset(sin(p.yaw*PI.toFloat()/180)*w*.34f,-sin(p.pitch*PI.toFloat()/180)*w*.20f)
                             drawLine(tint,c-d,c+d,if(ghost)1.dp.toPx() else 2.dp.toPx())
                             drawLine(tint,c-u+nose,c+u+nose,1.dp.toPx())
+                            drawLine(tint,c,c+nose,2.dp.toPx())
+                            drawCircle(tint,2.5.dp.toPx(),c+nose)
                             if(ghost) drawCircle(tint,w*.63f,c,style=Stroke(1.dp.toPx()))
                             else drawCircle(tint,3.dp.toPx(),c)
                         }
@@ -239,7 +255,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }else Button(onClick={askPermission()}){Text("Kameraya izin ver")}
                 reference?.let { b ->
-                    Image(b.asImageBitmap(),contentDescription="Hedef poz",modifier=Modifier.align(Alignment.TopEnd).padding(10.dp).width(78.dp).height(108.dp).graphicsLayer{scaleX=if(mirrored)-1f else 1f}.border(1.dp,good,RoundedCornerShape(6.dp)))
+                    Image(b.asImageBitmap(),contentDescription="Hedef poz",modifier=Modifier.align(Alignment.TopEnd).padding(10.dp).width(78.dp).height(108.dp).graphicsLayer{scaleX=if(reversePose.xor(cameraMirror))-1f else 1f}.border(1.dp,good,RoundedCornerShape(6.dp)))
                 }
                 Text(if(armed)"● AUTO" else "FRONT • NATURAL",color=if(armed)good else Color.White,modifier=Modifier.align(Alignment.TopStart).padding(12.dp).background(Color(0xAA101216),RoundedCornerShape(8.dp)).padding(8.dp),fontSize=11.sp)
             }
@@ -249,9 +265,12 @@ class MainActivity : ComponentActivity() {
                 }
                 TextButton(onClick={picker.launch("image/*")},enabled=!shooting){Text("REFERANS",fontSize=11.sp)}
             }
-            if(reference!=null) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                TextButton(onClick={mirrored=!mirrored;applyReference()}){Text(if(mirrored)"Ayna: açık" else "Ayna: kapalı")}
-                TextButton(onClick={matchFraming=!matchFraming;applyReference()}){Text(if(matchFraming)"Kadraj: açık" else "Kadraj: kapalı")}
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                TextButton(onClick={cameraMirror=!cameraMirror}){Text(if(cameraMirror)"Kamera: ayna" else "Kamera: gerçek",fontSize=11.sp)}
+                if(reference!=null){
+                    TextButton(onClick={reversePose=!reversePose;applyReference()}){Text(if(reversePose)"Poz: ters" else "Poz: özgün",fontSize=11.sp)}
+                    TextButton(onClick={matchFraming=!matchFraming;applyReference()}){Text(if(matchFraming)"Kadraj: açık" else "Kadraj: kapalı",fontSize=11.sp)}
+                }
             }
             val s=sample
             Surface(color=Color(0xFF171A1D),shape=RoundedCornerShape(16.dp)){
@@ -267,7 +286,7 @@ class MainActivity : ComponentActivity() {
             }
             if(status.isNotBlank())Text(status,color=muted,fontSize=11.sp,maxLines=2)
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceEvenly){
-                OutlinedButton(onClick={armed=!armed;gate.reset();lastSpoken="";if(armed)speak(guide.text) else tts?.stop()},enabled=permission&&!loading&&!shooting){Text(if(armed)"DURDUR" else "AUTO")}
+                OutlinedButton(onClick={armed=!armed;gate.reset();resetSpeech();if(armed)speak(guide.text)},enabled=permission&&!loading&&!shooting){Text(if(armed)"DURDUR" else "AUTO")}
                 FilledIconButton(onClick={takePhoto()},enabled=permission&&!shooting&&!loading,modifier=Modifier.size(60.dp),shape=CircleShape){Box(Modifier.size(42.dp).border(2.dp,Color(0xFF101412),CircleShape))}
                 TextButton(onClick={overlay=!overlay}){Text("REHBER")}
             }
@@ -276,7 +295,7 @@ class MainActivity : ComponentActivity() {
     @Composable private fun Metric(name:String,current:Float?,goal:Float){
         Column{Text(name,color=Color(0xFF92999F),fontSize=10.sp);Text((current?.let{"${it.roundToInt()}°"}?:"—")+" / ${goal.roundToInt()}°",fontSize=15.sp)}
     }
-    override fun onStop(){armed=false;gate.reset();tts?.stop();super.onStop()}
+    override fun onStop(){armed=false;gate.reset();resetSpeech();super.onStop()}
     override fun onDestroy(){
         provider?.unbindAll();tts?.shutdown()
         worker.execute{vision.close()};refWorker.execute{refVision.close()}
